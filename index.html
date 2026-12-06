@@ -95,6 +95,7 @@ header.top h1{margin:2px 0 0;font-size:30px;font-weight:800;letter-spacing:-.02e
 .chip{font-size:12px;font-weight:700;padding:5px 12px;border-radius:99px;white-space:nowrap}
 .stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .stat{background:var(--soft);border-radius:18px;padding:14px;min-width:0}
+.alcrow{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.alcpill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:700;background:var(--off-bg);color:var(--off-fg);white-space:nowrap}.alcpill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.alcbar{height:8px;margin-top:8px}.alcbar>div{height:8px}.alcscale{display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);margin-top:4px}
 .stat .k{font-size:12px;color:var(--muted)}.stat .v{font-size:22px;font-weight:800;overflow-wrap:anywhere}.stat .h{font-size:12px;color:var(--muted);margin-top:6px}
 .map{height:200px;border-radius:18px;background:#E6ECF5;overflow:hidden;position:relative;z-index:1}
 .map.big{height:min(70vh,560px)}
@@ -232,7 +233,7 @@ section[hidden],[data-page][hidden]{display:none!important}
         <div class="stats">
           <div class="stat"><div class="k">Bukaan mata (EAR)</div><div class="v" id="stEar">—</div><div class="bar" style="margin-top:8px"><div id="stEarBar"></div></div></div>
           <div class="stat"><div class="k">Mata tertutup</div><div class="v" id="stClosed">—</div><div class="h" id="stYawn">—</div></div>
-          <div class="stat"><div class="k">Alkohol (MQ-3)</div><div class="v" id="stAlc">—</div><div class="h" id="stAlcH">—</div></div>
+          <div class="stat"><div class="k">Alkohol (MQ-3)</div><div class="alcrow"><div class="v" id="stAlc">—</div><span class="alcpill" id="stAlcPill">—</span></div><div class="bar alcbar"><div id="stAlcBar"></div></div><div class="alcscale"><span>0 V</span><span>2.5 V</span><span>5 V</span></div><div class="h" id="stAlcH">—</div></div>
           <div class="stat"><div class="k">Kelajuan (GPS)</div><div class="v" id="stSpeed">—</div><div class="h" id="stSats">—</div></div>
         </div>
       </div>
@@ -543,8 +544,16 @@ function renderSelected() {
   $("stEarBar").style.background = s.ring;
   $("stClosed").textContent = di.eyes_closed_s != null ? di.eyes_closed_s + " s" : "—";
   $("stYawn").textContent = di.face === false ? "Muka tak dikesan" : di.yawning ? "Sedang menguap" : (di.mode ? "Mod " + di.mode : "—");
-  $("stAlc").textContent = a ? a.status : (st && st.online === true ? "Tiada sensor" : "—");
-  $("stAlcH").textContent = a ? (a.voltage != null ? a.voltage + " V · ADS1115" : "Output digital (DO)") : "—";
+  {
+    const ALC = {NORMAL:["var(--ok-bg)","var(--ok-fg)","var(--ok-ring)"], AMARAN:["var(--noface-bg)","var(--noface-fg)","var(--noface-ring)"], BAHAYA:["var(--sleep-bg)","var(--sleep-fg)","var(--sleep-ring)"]};
+    const stt = a ? String(a.status || "NORMAL").toUpperCase() : null, c = ALC[stt] || ["var(--off-bg)","var(--off-fg)","var(--off-ring)"];
+    const hasV = a && a.voltage != null, v = hasV ? Number(a.voltage) : 0;
+    $("stAlc").textContent = a ? (hasV ? v.toFixed(2) + " V" : stt) : (st && st.online === true ? "Tiada sensor" : "—");
+    $("stAlcPill").textContent = stt || "—"; $("stAlcPill").style.background = c[0]; $("stAlcPill").style.color = c[1];
+    $("stAlcBar").style.width = hasV ? Math.max(0, Math.min(100, v / 5 * 100)) + "%" : (stt === "BAHAYA" ? "100%" : "0");
+    $("stAlcBar").style.background = c[2];
+    $("stAlcH").textContent = a ? (hasV ? "ADS1115" + (a.rise != null ? " · naik " + Number(a.rise).toFixed(2) + " V" : "") : "Output digital (DO)") : "—";
+  }
   $("stSpeed").textContent = g && g.fix ? g.speed_kmh + " km/j" : "—";
   $("stSats").textContent = g ? (g.fix ? "NEO-6M · " + g.satellites + " satelit" : "Tiada fix (" + (g.satellites || 0) + " satelit)") : (st && st.online === true ? "GPS tak disambung" : "—");
   $("selCoords").textContent = g && g.fix ? g.lat.toFixed(5) + ", " + g.lon.toFixed(5) + " · dikemas kini " + fmtTime(st.lastOk) : (car ? "Lokasi belum ada" : "—");
