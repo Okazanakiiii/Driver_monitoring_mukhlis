@@ -271,7 +271,7 @@ section[hidden],[data-page][hidden]{display:none!important}
 
   <!-- ===== GPS ===== -->
   <section class="card" data-page="gps" hidden>
-    <div class="row"><div><h2>Lokasi Semua Kenderaan</h2><div class="sub">Dari modul GPS setiap Raspberry Pi</div></div></div>
+    <div class="row"><div><h2>Lokasi Semua Kenderaan</h2><div class="sub">Dari modul GPS setiap Raspberry Pi · <span id="dataCount">0 rekod data</span></div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sec sm" id="dataClear">Padam data</button><button class="btn pri sm" id="dataCsv">Eksport CSV data</button></div></div>
     <div class="map big" id="mapBig"></div>
     <div id="gpsList" style="display:flex;flex-direction:column;gap:8px"></div>
   </section>
@@ -280,7 +280,7 @@ section[hidden],[data-page][hidden]{display:none!important}
   <section class="card" data-page="reports" hidden>
     <div class="row">
       <div><h2>Laporan 7 Hari</h2><div class="sub">Jumlah kejadian bagi setiap kenderaan</div></div>
-      <button class="btn pri sm" id="csvBtn">Eksport CSV</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sec sm" id="dataCsv2">Eksport data penuh</button><button class="btn pri sm" id="csvBtn">Eksport CSV</button></div>
     </div>
     <div class="tablewrap"><table>
       <thead><tr><th>Kenderaan</th><th>Mengantuk</th><th>Tertidur</th><th>Tiada muka</th><th>Main phone</th><th>Alkohol</th><th>Offline</th></tr></thead>
@@ -294,6 +294,9 @@ section[hidden],[data-page][hidden]{display:none!important}
     <div><h2>Tetapan Dashboard</h2><div class="sub">Disimpan dalam browser ni sahaja</div></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px">
       <div class="field"><div class="row">Bunyi amaran<button class="switch" id="setSound" aria-label="Bunyi amaran" aria-pressed="false"><span></span></button></div><span class="sub" style="font-weight:500">Berbunyi bila pemandu mengantuk, tertidur, main phone atau alkohol dikesan</span></div>
+      <label class="field">Rekod data (untuk CSV) setiap
+        <select id="setLog"><option value="10000">10 saat</option><option value="60000">1 minit</option><option value="300000">5 minit</option><option value="900000">15 minit</option><option value="1800000">30 minit</option><option value="3600000">1 jam</option><option value="14400000">4 jam</option><option value="28800000">8 jam</option></select>
+      </label>
       <label class="field">Kemas kini status setiap
         <select id="setPoll"><option value="2000">2 saat</option><option value="5000">5 saat</option><option value="10000">10 saat</option></select>
       </label>
@@ -338,7 +341,9 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 
 let cars = load(CARS_KEY, []);                 // [{id,name,url,key,video}]
 let log = load(LOG_KEY, []);                   // [{t,car,name,type,detail}]
-let settings = Object.assign({sound:false, poll:2000, ovVideo:true}, load(SET_KEY, {}));
+let settings = Object.assign({sound:false, poll:2000, ovVideo:true, logEvery:10000}, load(SET_KEY, {}));
+const DATA_KEY = "dms_datalog_v1", DATA_MAX = 15000;   // log data penuh (direkod oleh browser)
+let dataLog = load(DATA_KEY, []);
 let lastRead = load(READ_KEY, 0);
 const live = {};                               // id -> {online,data,level,prevLevel}
 let page = "overview", selId = cars[0] ? cars[0].id : null, editId = null, filter = "";
@@ -559,7 +564,42 @@ function renderSelected() {
   }
   $("stSpeed").textContent = g && g.fix ? g.speed_kmh + " km/j" : "—";
   $("stSats").textContent = g ? (g.fix ? "NEO-6M · " + g.satellites + " satelit" : "Tiada fix (" + (g.satellites || 0) + " satelit)") : (st && st.online === true ? "GPS tak disambung" : "—");
-  $("selCoords").textContent = g && g.fix ? g.lat.toFixed(5) + ", " + g.lon.toFixed(5) + " · dikemas kini " + fmtTime(st.lastOk) : (car ? "Lokasi belum ada" : "—");
+  $("selCoords").textContent = g && g.fix ? (placeName(g.lat, g.lon) || "Mencari nama lokasi…") + " · " + g.lat.toFixed(5) + ", " + g.lon.toFixed(5) + " · dikemas kini " + fmtTime(st.lastOk) : (car ? "Lokasi belum ada" : "—");
+}
+
+/* ===== Nama lokasi dari GPS (reverse geocoding OpenStreetMap Nominatim) =====
+   Dibuat dalam browser, bukan di Raspberry Pi. Koordinat dibundarkan ~110 m,
+   hasil disimpan (cache) dan permintaan dihadkan 1 setiap 1.5 s ikut polisi Nominatim. */
+const GEO_LS = "pe_geo_cache_v1";
+let geoCache = {}; try { geoCache = JSON.parse(localStorage.getItem(GEO_LS)) || {}; } catch (e) {}
+const geoQueue = []; let geoBusy = false, geoLastReq = 0;
+function placeName(lat, lon) {
+  if (lat == null || lon == null || isNaN(lat) || isNaN(lon)) return null;
+  const k = Number(lat).toFixed(3) + "," + Number(lon).toFixed(3);
+  if (geoCache[k]) return geoCache[k].n;
+  if (!geoQueue.some(q => q.k === k)) { geoQueue.push({ k, lat: +lat, lon: +lon }); if (geoQueue.length > 20) geoQueue.shift(); geoWork(); }
+  return null;
+}
+async function geoWork() {
+  if (geoBusy || !geoQueue.length) return;
+  geoBusy = true;
+  const wait = 1500 - (Date.now() - geoLastReq); if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  const q = geoQueue.shift();
+  try {
+    geoLastReq = Date.now();
+    const r = await fetch("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&accept-language=ms&lat=" + q.lat + "&lon=" + q.lon);
+    if (r.ok) {
+      const j = await r.json(), a = j.address || {};
+      const parts = [a.road || a.pedestrian || a.hamlet, a.neighbourhood || a.suburb || a.quarter || a.village, a.city || a.town || a.municipality || a.county, a.state];
+      const seen = new Set(), name = parts.filter(x => x && !seen.has(x) && seen.add(x)).slice(0, 3).join(", ") || j.display_name || "";
+      if (name) {
+        geoCache[q.k] = { n: name, t: Date.now() };
+        const ks = Object.keys(geoCache); if (ks.length > 300) ks.sort((x, y) => geoCache[x].t - geoCache[y].t).slice(0, ks.length - 300).forEach(x => delete geoCache[x]);
+        try { localStorage.setItem(GEO_LS, JSON.stringify(geoCache)); } catch (e) {}
+      }
+    }
+  } catch (e) { /* tiada internet / disekat: cuba lagi kemudian */ }
+  geoBusy = false; if (geoQueue.length) geoWork();
 }
 
 function alertRow(e) {
@@ -598,7 +638,7 @@ function renderLive() {
 function renderGps() {
   const rows = cars.map(c => {
     const g = live[c.id] && live[c.id].online === true && live[c.id].data && live[c.id].data.gps;
-    return '<div class="al"><span class="dot" style="width:10px;height:10px;background:' + (g && g.fix ? "#1F9D55" : "#9AA1AE") + '"></span><div style="flex:1;min-width:0"><div class="tt">' + esc(c.name) + '</div><div class="ss">' + (g ? (g.fix ? esc(g.lat.toFixed(5) + ", " + g.lon.toFixed(5) + " · " + g.speed_kmh + " km/j · " + g.satellites + " satelit") : "Tiada fix GPS") : "GPS tak disambung / offline") + '</div></div>' + (g && g.fix ? '<button class="link" data-center="' + esc(c.id) + '">Tunjuk</button>' : "") + '</div>';
+    return '<div class="al"><span class="dot" style="width:10px;height:10px;background:' + (g && g.fix ? "#1F9D55" : "#9AA1AE") + '"></span><div style="flex:1;min-width:0"><div class="tt">' + esc(c.name) + '</div><div class="ss">' + (g ? (g.fix ? esc((placeName(g.lat, g.lon) || g.lat.toFixed(5) + ", " + g.lon.toFixed(5)) + " · " + g.speed_kmh + " km/j · " + g.satellites + " satelit") : "Tiada fix GPS") : "GPS tak disambung / offline") + '</div></div>' + (g && g.fix ? '<button class="link" data-center="' + esc(c.id) + '">Tunjuk</button>' : "") + '</div>';
   });
   $("gpsList").innerHTML = rows.join("") || '<div class="empty">Belum ada kenderaan.</div>';
 }
@@ -651,6 +691,7 @@ async function poll(car) {
 let timer = null;
 async function tick() {
   await Promise.all(cars.map(poll));
+  recordData();
   renderAll();
   if (settings.sound && cars.some(c => DANGER.includes(levelOf(live[c.id]))) && Date.now() - lastBeep > 2000) { beep(); lastBeep = Date.now(); }
 }
@@ -694,6 +735,48 @@ $("setPoll").onchange = e => { settings.poll = +e.target.value; save(SET_KEY, se
 
 function clearLog() { if (!confirm("Padam semua log amaran dalam browser ni?")) return; log = []; save(LOG_KEY, log); renderAll(); toast("Log amaran dipadam"); }
 $("clearLog").onclick = clearLog; $("clearLog2").onclick = clearLog;
+
+// ---------------- Log data penuh (CSV) ----------------
+const DATA_HEAD = ["Tarikh","Masa","Kenderaan","Status","Keadaan mata","EAR","MAR","Mata tertutup (s)","Menguap","Muka dikesan",
+  "Main phone","Keyakinan phone (%)","Tempoh phone (s)","Alkohol (%)","Status alkohol","Voltan MQ-3 (V)",
+  "GPS fix","Latitud","Longitud","Kelajuan (km/j)","Satelit","Lokasi"];
+function recordData() {
+  const now = Date.now(); let added = false;
+  cars.forEach(c => {
+    const st = live[c.id];
+    if (!st || st.online !== true || !st.data) return;
+    if (st.lastRec === undefined) {   // ambil masa rekod terakhir dari log (supaya refresh tak tambah baris awal)
+      for (let i = dataLog.length - 1; i >= 0; i--) if (dataLog[i][1] === c.name) { st.lastRec = dataLog[i][0]; break; }
+      if (st.lastRec === undefined) st.lastRec = 0;
+    }
+    if (now - st.lastRec < settings.logEvery - 300) return;
+    st.lastRec = now;
+    const d = st.data, di = d.drowsy_info || {}, pi = d.phone_info || {}, a = d.alcohol || {}, g = d.gps || {};
+    const lv = levelOf(st), hasV = a.voltage != null;
+    const pct = hasV ? Math.max(0, Math.min(100, Math.round(Number(a.rise || 0) / 1.0 * 100))) : (a.status === "BAHAYA" ? 100 : 0);
+    dataLog.push([now, c.name, (LV[lv] || LV.Normal).label, d.drowsy || "", di.ear, di.mar, di.eyes_closed_s, di.yawning ? "Ya" : "Tidak",
+      di.face === false ? "Tidak" : "Ya", d.phone ? "Ya" : "Tidak", pi.score != null ? Math.round(pi.score * 100) : "", pi.seen_s,
+      d.alcohol ? pct : "", a.status || "", hasV ? Number(a.voltage).toFixed(3) : "",
+      g.fix ? "Ya" : "Tidak", g.fix ? g.lat : "", g.fix ? g.lon : "", g.fix ? g.speed_kmh : "", g.satellites,
+      g.fix ? (placeName(g.lat, g.lon) || "") : ""]);
+    added = true;
+  });
+  if (added) { if (dataLog.length > DATA_MAX) dataLog.splice(0, dataLog.length - DATA_MAX); save(DATA_KEY, dataLog); }
+  const dc = $("dataCount"); if (dc) dc.textContent = dataLog.length + " rekod data";
+}
+function exportData() {
+  const cell = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+  dataLog.forEach(r => { if (!r[20] && r[16] !== "" && r[16] != null) r[20] = placeName(r[16], r[17]) || ""; });   // isi nama lokasi yang tertangguh
+  const lines = dataLog.map(r => [new Date(r[0]).toLocaleDateString("ms-MY"), new Date(r[0]).toLocaleTimeString("ms-MY", {hour12:false})].concat(r.slice(1)).map(cell).join(","));
+  const blob = new Blob(["\ufeff" + DATA_HEAD.map(cell).join(",") + "\n" + lines.join("\n")], {type: "text/csv;charset=utf-8"});
+  const el = document.createElement("a"); el.href = URL.createObjectURL(blob);
+  el.download = "data_project_eye_" + new Date().toISOString().slice(0, 10) + ".csv"; el.click();
+  setTimeout(() => URL.revokeObjectURL(el.href), 1000);
+  toast(dataLog.length ? "Data dieksport (" + dataLog.length + " rekod)" : "Belum ada data direkod");
+}
+$("dataCsv").onclick = exportData; $("dataCsv2").onclick = exportData;
+$("dataClear").onclick = () => { if (!confirm("Padam semua data yang direkod dalam browser ni?")) return; dataLog = []; save(DATA_KEY, dataLog); recordData(); toast("Data dipadam"); };
+$("setLog").onchange = e => { settings.logEvery = +e.target.value; save(SET_KEY, settings); const m = settings.logEvery / 60000; toast("Data direkod setiap " + (m < 1 ? settings.logEvery / 1000 + " saat" : m < 60 ? m + " minit" : m / 60 + " jam")); };
 
 function exportCsv() {
   const head = "Tarikh,Masa,Kenderaan,Jenis,Butiran";
@@ -748,6 +831,8 @@ $("delBtn").onclick = () => {
 
 // ---------------- Mula ----------------
 $("setPoll").value = String(settings.poll);
+if (![10000,60000,300000,900000,1800000,3600000,14400000,28800000].includes(settings.logEvery)) { settings.logEvery = 10000; save(SET_KEY, settings); }
+$("setLog").value = String(settings.logEvery);
 $("setVideo").setAttribute("aria-pressed", String(settings.ovVideo));
 setSound(settings.sound);
 mapSmall = makeMap($("mapSmall"));
